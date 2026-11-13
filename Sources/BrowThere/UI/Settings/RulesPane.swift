@@ -26,6 +26,25 @@ struct RulesPane: View {
                 Text("Test a link")
             }
 
+            let merges = RuleMerger.suggestions(store.config.rules).filter { !store.config.dismissedMerges.contains($0.key) }
+            if !merges.isEmpty {
+                Section {
+                    ForEach(merges, id: \.key) { group in
+                        MergeSuggestionRow(group: group, rules: store.config.rules) {
+                            store.config.rules = RuleMerger.merge(store.config.rules, group)
+                        } dismiss: {
+                            store.config.dismissedMerges.insert(group.key)
+                        }
+                    }
+                } header: {
+                    Text("Rules that can be combined")
+                } footer: {
+                    Text("These rules open in the same place. Combining them keeps every link going where it goes today.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             Section {
                 if store.config.rules.isEmpty {
                     EmptyRules { editing = Rule() }
@@ -40,6 +59,11 @@ struct RulesPane: View {
                                 copy.name = rule.name.isEmpty ? "" : rule.name + " copy"
                                 if let i = store.config.rules.firstIndex(where: { $0.id == rule.id }) {
                                     store.config.rules.insert(copy, at: i + 1)
+                                }
+                            }
+                            if RuleMerger.canSplit(rule) {
+                                Button("Split into \(rule.conditions.count) Rules") {
+                                    store.config.rules = RuleMerger.split(store.config.rules, rule.id)
                                 }
                             }
                             Divider()
@@ -123,6 +147,41 @@ private struct DecisionView: View {
     }
 }
 
+private struct MergeSuggestionRow: View {
+    @Environment(BrowserCatalog.self) private var catalog
+    var group: RuleMerger.Group
+    var rules: [Rule]
+    var merge: () -> Void
+    var dismiss: () -> Void
+
+    var body: some View {
+        let members = group.ids.compactMap { id in rules.first { $0.id == id } }
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.merge").foregroundStyle(Color.brandMint).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Combine \(members.count) rules into one").fontWeight(.medium)
+                Text(members.map(ruleTitle).joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+            Group {
+                if let t = group.target, let pick = catalog.resolve(t) {
+                    TargetLabel(pick: pick, size: 20)
+                } else if group.target == nil {
+                    Label("Picker", systemImage: "rectangle.stack").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            Button("Combine", action: merge)
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .help("Keep these rules separate")
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 4)
+    }
+}
+
 private struct EmptyRules: View {
     var add: () -> Void
     var body: some View {
@@ -200,8 +259,10 @@ private struct FallbackRow: View {
 func ruleTitle(_ r: Rule) -> String {
     let name = r.name.trimmingCharacters(in: .whitespaces)
     if !name.isEmpty { return name }
-    guard let c = r.conditions.first(where: { !$0.value.isEmpty }) else { return "Untitled rule" }
-    return c.field == .sourceApp ? "From \(appName(c.value))" : c.value
+    let filled = r.conditions.filter { !$0.value.isEmpty }
+    guard let c = filled.first else { return "Untitled rule" }
+    let title = c.field == .sourceApp ? "From \(appName(c.value))" : c.value
+    return filled.count > 1 && !r.matchAll ? "\(title) + \(filled.count - 1) more" : title
 }
 
 @MainActor

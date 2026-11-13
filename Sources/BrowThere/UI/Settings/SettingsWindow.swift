@@ -152,6 +152,7 @@ struct SettingsRoot: View {
             .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 260)
         } detail: {
             detail
+                .opaqueTitleBarEdge()
                 .navigationTitle(current.title)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {

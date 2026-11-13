@@ -222,3 +222,39 @@ private func rule(_ conditions: [Condition], all: Bool = true) -> Rule {
     let dest = URL(string: "https://x.com/a/status/1?utm_source=substack&utm_medium=email")!
     #expect(URLCleaner.clean(dest, unwrap: true, strip: true).absoluteString == "https://x.com/a/status/1")
 }
+
+private func site(_ d: String, _ bundle: String = "net.imput.helium", profile: String? = "servier") -> Rule {
+    Rule(conditions: [Condition(field: .host, op: .isDomain, value: d)], target: Target(bundleID: bundle, profile: profile))
+}
+
+@Test func mergeSkipsOverDisjointRules() {
+    let rules = [site("atlassian.net"), site("gitlab.com/x"), site("console.cloud.google.com", profile: "admop"),
+                 site("microsoftonline.com"), site("msappproxy.net")]
+    let groups = RuleMerger.suggestions(rules)
+    #expect(groups.count == 1)
+    #expect(groups[0].ids == [rules[0].id, rules[1].id, rules[3].id, rules[4].id])
+    let merged = RuleMerger.merge(rules, groups[0])
+    #expect(merged.count == 2)
+    #expect(merged[0].id == rules[0].id && !merged[0].matchAll && merged[0].conditions.count == 4)
+    // Every link still goes to the same place.
+    let before = RuleEngine(rules: rules), after = RuleEngine(rules: merged)
+    for u in ["https://a.atlassian.net", "https://gitlab.com/x/y", "https://gitlab.com/z", "https://console.cloud.google.com",
+              "https://login.microsoftonline.com", "https://msappproxy.net", "https://example.com"] {
+        #expect(before.firstMatch(ctx(u))?.target == after.firstMatch(ctx(u))?.target)
+    }
+    #expect(RuleMerger.split(merged, merged[0].id).count == 5)
+}
+
+@Test func mergeRespectsOverlapAndAndRules() {
+    // google.com in between overlaps docs.google.com: moving it up would steal its links.
+    let overlap = [site("x.com"), site("google.com", profile: "other"), site("docs.google.com")]
+    #expect(RuleMerger.suggestions(overlap).isEmpty)
+    // Unknown conditions (contains) are assumed to overlap.
+    let unknown = [site("x.com"), Rule(conditions: [Condition(field: .url, op: .contains, value: "y")], target: nil), site("y.com")]
+    #expect(RuleMerger.suggestions(unknown).isEmpty)
+    // "All of" rules with several conditions can't be folded into an "any of" rule.
+    var and = site("y.com"); and.conditions.append(Condition(field: .path, op: .startsWith, value: "/a"))
+    #expect(RuleMerger.suggestions([site("x.com"), and]).isEmpty)
+    // Adjacent, same target: fine.
+    #expect(RuleMerger.suggestions([site("x.com"), site("y.com")]).count == 1)
+}

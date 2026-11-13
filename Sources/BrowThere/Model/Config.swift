@@ -127,6 +127,8 @@ struct AppConfig: Codable, Sendable {
     var includeNonBrowsers = false
     var customProfiles: [CustomProfile] = []
     var rules: [Rule] = []
+    /// Merge suggestions the user chose to ignore (see `RuleMerger.Group.key`).
+    var dismissedMerges: Set<String> = []
 
     init() {}
 
@@ -145,6 +147,7 @@ struct AppConfig: Codable, Sendable {
         includeNonBrowsers = try c.decodeIfPresent(Bool.self, forKey: .includeNonBrowsers) ?? false
         customProfiles = try c.decodeIfPresent([CustomProfile].self, forKey: .customProfiles) ?? []
         rules = try c.decodeIfPresent([Rule].self, forKey: .rules) ?? []
+        dismissedMerges = try c.decodeIfPresent(Set<String>.self, forKey: .dismissedMerges) ?? []
     }
 }
 

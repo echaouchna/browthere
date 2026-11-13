@@ -46,6 +46,16 @@ extension View {
             .scrollContentBackground(.hidden)
             .background(Color.brandInk)
     }
+
+    /// Hides content scrolled under the transparent title bar, so section headers don't
+    /// run into the window title. The toolbar's own items are drawn above this strip.
+    func opaqueTitleBarEdge() -> some View {
+        // The pane starts below the toolbar, but its scroll view draws up into it: hang the
+        // strip just above the pane's top edge, over the toolbar area.
+        overlay(alignment: .top) {
+            TitleBarStrip().alignmentGuide(.top) { $0[.bottom] }
+        }
+    }
 }
 
 /// The website's switch: pink when on, with a white knob. Drawn by hand so it stays on-brand
@@ -152,5 +162,45 @@ enum BrandGlyph {
         }
         img.isTemplate = template
         return img
+    }
+}
+
+/// A solid band exactly as tall as the window's title bar + toolbar, read from AppKit
+/// (SwiftUI's safe-area and toolbar-background modifiers don't affect this window).
+private struct TitleBarStrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> StripView { StripView() }
+    func updateNSView(_ nsView: StripView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: StripView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 0, height: nsView.titleBarHeight)
+    }
+
+    final class StripView: NSView {
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.invalidateIntrinsicContentSize() }
+                })
+            }
+            invalidateIntrinsicContentSize()
+        }
+
+        var titleBarHeight: CGFloat {
+            guard let window else { return 0 }
+            return max(0, window.frame.height - window.contentLayoutRect.height)
+        }
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: titleBarHeight)
+        }
+
+        override var wantsUpdateLayer: Bool { true }
+        override func updateLayer() { layer?.backgroundColor = Theme.ink.cgColor }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
