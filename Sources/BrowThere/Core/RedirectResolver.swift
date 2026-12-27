@@ -20,8 +20,8 @@ enum RedirectResolver {
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
-        guard let (_, response) = try? await session.data(from: url, delegate: NoRedirects()),
+        defer { session.invalidateAndCancel() }
+        guard let (_, response) = try? await session.bytes(from: url, delegate: NoRedirects()),
               let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
               let location = http.value(forHTTPHeaderField: "Location"),
               let dest = URL(string: location, relativeTo: url)?.absoluteURL,

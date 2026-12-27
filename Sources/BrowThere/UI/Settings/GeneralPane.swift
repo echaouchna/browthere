@@ -36,12 +36,18 @@ struct OverviewPane: View {
                 }
                 .padding(.vertical, 6)
 
-                SettingRow(title: "Config file", subtitle: ConfigStore.fileURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([ConfigStore.fileURL]) } label: {
+                SettingRow(title: "Config file", subtitle: store.fileURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
+                    Button { NSWorkspace.shared.activateFileViewerSelecting([store.fileURL]) } label: {
                         Image(systemName: "folder")
                     }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     .help("Show in Finder")
+                }
+
+                if let err = store.loadError {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(Color.brandAmber)
                 }
             }
 
@@ -55,7 +61,11 @@ struct OverviewPane: View {
             }
         }
         .themedForm()
-        .onReceive(Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()) { _ in
+        .onAppear { isDefault = DefaultBrowser.isDefault }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            isDefault = DefaultBrowser.isDefault
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DefaultBrowser.didChangeNotification)) { _ in
             isDefault = DefaultBrowser.isDefault
         }
     }
@@ -138,7 +148,7 @@ struct CleaningPane: View {
 
 struct GeneralPane: View {
     @Environment(ConfigStore.self) private var store
-    @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var launchAtLogin = LoginItem.isEnabled || LoginItem.needsApproval
     @State private var loginNeedsApproval = LoginItem.needsApproval
     @State private var loginError: String?
 
@@ -146,14 +156,15 @@ struct GeneralPane: View {
         @Bindable var store = store
         Form {
             Section("Startup") {
-                Toggle(isOn: $launchAtLogin) {
+                Toggle(isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { on in
+                        loginError = LoginItem.set(on)
+                        refreshLoginItem()
+                    }
+                )) {
                     Text("Open at login")
                     Text("Starts quietly in the background so links are routed right after you log in.")
-                }
-                .onChange(of: launchAtLogin) { _, on in
-                    guard on != LoginItem.isEnabled else { return }
-                    loginError = LoginItem.set(on)
-                    refreshLoginItem()
                 }
                 if loginNeedsApproval {
                     SettingRow(title: "Waiting for approval", subtitle: "Allow BrowThere in System Settings → Login Items to finish turning this on.") {

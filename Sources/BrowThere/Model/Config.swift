@@ -164,11 +164,16 @@ final class ConfigStore {
 
     /// Bumped on every change; lets the rule engine recompile lazily.
     @ObservationIgnored private(set) var revision = 0
+    @ObservationIgnored private var savedRevision = 0
+    @ObservationIgnored let fileURL: URL
     @ObservationIgnored let isFirstLaunch: Bool
+    /// Non-nil when an existing config.json couldn't be parsed (the broken file is backed up).
+    let loadError: String?
     @ObservationIgnored var onMenuBarToggle: (() -> Void)?
     @ObservationIgnored private var pendingSave: DispatchWorkItem?
+    private static let saveQueue = DispatchQueue(label: "com.echaouchna.browthere.config", qos: .utility)
 
-    static let fileURL: URL = {
+    static var defaultFileURL: URL {
         if let override = ProcessInfo.processInfo.environment["BROWTHERE_CONFIG"] {
             return URL(fileURLWithPath: override)
         }
@@ -176,33 +181,72 @@ final class ConfigStore {
             .appendingPathComponent("BrowThere", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("config.json")
-    }()
+    }
 
-    init() {
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let decoded = try? JSONDecoder().decode(AppConfig.self, from: data) {
-            config = decoded
-            isFirstLaunch = false
+    init(fileURL: URL = ConfigStore.defaultFileURL) {
+        self.fileURL = fileURL
+        let fm = FileManager.default
+        if fm.fileExists(atPath: fileURL.path) {
+            do {
+                let data = try Data(contentsOf: fileURL)
+                config = try JSONDecoder().decode(AppConfig.self, from: data)
+                isFirstLaunch = false
+                loadError = nil
+            } catch {
+                let backup = fileURL.deletingLastPathComponent()
+                    .appendingPathComponent("config.backup-\(Int(Date().timeIntervalSince1970)).json")
+                try? fm.copyItem(at: fileURL, to: backup)
+                NSLog("BrowThere: couldn't read config at \(fileURL.path): \(error.localizedDescription); backed up to \(backup.lastPathComponent)")
+                config = AppConfig()
+                isFirstLaunch = false
+                loadError = "Couldn't read config.json — saved a backup as \(backup.lastPathComponent)."
+            }
         } else {
             config = AppConfig()
             isFirstLaunch = true
+            loadError = nil
         }
+    }
+
+    /// Writes any pending debounced change immediately (e.g. before termination).
+    func flushSave() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        guard savedRevision < revision else { return }
+        let snapshot = config
+        let url = fileURL
+        let targetRev = revision
+        Self.saveQueue.sync {
+            Self.write(snapshot, to: url)
+        }
+        savedRevision = targetRev
     }
 
     private func scheduleSave() {
         pendingSave?.cancel()
         let snapshot = config
-        let url = Self.fileURL
-        // @Sendable keeps the closure off the MainActor: it runs on a background queue, and an
-        // inherited MainActor isolation would trap there (Swift 6 checks it at runtime).
-        let work = DispatchWorkItem { @Sendable in
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? enc.encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
+        let url = fileURL
+        let targetRev = revision
+        // @Sendable keeps the closure off the MainActor: it runs on a serial background queue,
+        // and an inherited MainActor isolation would trap there (Swift 6 checks it at runtime).
+        let work = DispatchWorkItem { @Sendable [weak self] in
+            Self.write(snapshot, to: url)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.savedRevision < targetRev { self.savedRevision = targetRev }
             }
         }
         pendingSave = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4, execute: work)
+        Self.saveQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    private nonisolated static func write(_ snapshot: AppConfig, to url: URL) {
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(snapshot) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }

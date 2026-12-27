@@ -37,7 +37,7 @@ enum Launcher {
         guard pick.browser.bundleID != Discovery.arcBundleID else { return nil }
         let link = url.absoluteString
         let engine = pick.browser.engine
-        let wantsPrivate = pick.target.privateWindow && engine.supportsPrivate
+        let wantsPrivate = pick.target.privateWindow && pick.supportsPrivate
         switch pick.profile?.launch {
         case .chromium(let folder):
             return ["--profile-directory=\(folder)"] + (wantsPrivate ? ["--incognito"] : []) + [link]
@@ -74,8 +74,8 @@ enum Launcher {
             set spaceIndex to (item 4 of argv) as integer
             tell application id "company.thebrowser.Browser"
                 if (item 5 of argv) is "1" then
-                    make new window with properties {incognito:true}
-                    tell front window to make new tab with properties {URL:theURL}
+                    set w to make new window with properties {incognito:true}
+                    tell w to make new tab with properties {URL:theURL}
                 else
                     if (count of windows) is 0 then make new window
                     tell front window
@@ -111,7 +111,7 @@ enum Launcher {
     private static func runArcScript(_ args: [String], done: @escaping @MainActor (Bool) -> Void) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", arcScript] + args
+        p.arguments = ["-e", arcScript, "--"] + args
         let errors = Pipe()
         p.standardError = errors
         p.standardOutput = FileHandle.nullDevice

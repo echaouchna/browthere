@@ -67,6 +67,17 @@ struct TargetLabel: View {
     }
 }
 
+struct MissingTargetLabel: View {
+    @Environment(BrowserCatalog.self) private var catalog
+    var target: Target
+
+    var body: some View {
+        let missingProfile = target.profile != nil && catalog.isAppInstalled(target.bundleID)
+        Label(missingProfile ? "Missing profile" : "Missing app", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(Color.brandAmber)
+    }
+}
+
 /// Lets the user pick "Ask me", any browser/profile, or any other app.
 struct TargetPicker: View {
     @Environment(BrowserCatalog.self) private var catalog
@@ -83,8 +94,8 @@ struct TargetPicker: View {
     @ViewBuilder private var current: some View {
         if let t = target, let pick = catalog.resolve(t) {
             TargetLabel(pick: pick, size: 22)
-        } else if target != nil {
-            Label("Missing app", systemImage: "exclamationmark.triangle").foregroundStyle(Color.brandAmber)
+        } else if let t = target {
+            MissingTargetLabel(target: t)
         } else {
             Label(askLabel, systemImage: "rectangle.stack").foregroundStyle(.secondary)
         }
@@ -96,7 +107,7 @@ struct TargetPicker: View {
         var seen = Set<String>()
         for t in catalog.allTargets {
             if t.profile != nil, seen.insert(t.browser.bundleID).inserted {
-                out.append(PickTarget(target: Target(bundleID: t.browser.bundleID), browser: t.browser, profile: nil))
+                out.append(PickTarget(target: Target(bundleID: t.browser.bundleID), browser: t.browser, profile: nil, hasMultipleProfiles: true))
             }
             out.append(t)
         }
@@ -109,8 +120,8 @@ struct TargetPicker: View {
             Divider()
             ForEach(choices) { t in
                 Button {
-                    target = Target(bundleID: t.target.bundleID, profile: t.target.profile,
-                                    privateWindow: target?.privateWindow ?? false)
+                    let keepPrivate = t.supportsPrivate && (target?.privateWindow ?? false)
+                    target = Target(bundleID: t.target.bundleID, profile: t.target.profile, privateWindow: keepPrivate)
                 } label: {
                     Label {
                         Text(t.subtitle.map { "\(t.title) — \($0)" } ?? t.title)
@@ -158,7 +169,7 @@ struct DefaultTargetPicker: View {
         @Bindable var store = store
         HStack(spacing: 12) {
             TargetPicker(target: $store.config.defaultTarget)
-            if let t = store.config.defaultTarget, catalog.resolve(t)?.browser.engine.supportsPrivate == true {
+            if let t = store.config.defaultTarget, catalog.resolve(t)?.supportsPrivate == true {
                 Toggle("Private window", isOn: Binding(
                     get: { store.config.defaultTarget?.privateWindow ?? false },
                     set: { store.config.defaultTarget?.privateWindow = $0 }

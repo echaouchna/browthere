@@ -114,6 +114,7 @@ private struct BrowserProfilesRow: View {
 
     var body: some View {
         let custom = store.config.customProfiles.filter { $0.bundleID == browser.bundleID }
+        let hideDetected = store.config.hideDetectedProfiles
         DisclosureGroup {
             if !browser.profiles.isEmpty {
                 ForEach(browser.profiles, id: \.id) { p in
@@ -122,8 +123,9 @@ private struct BrowserProfilesRow: View {
                         Text(p.name)
                         if let d = p.detail { Text(d).foregroundStyle(.secondary) }
                         Spacer()
-                        Text("Detected").font(.caption).foregroundStyle(.secondary)
+                        Text(hideDetected ? "Ignored" : "Detected").font(.caption).foregroundStyle(.secondary)
                     }
+                    .opacity(hideDetected ? 0.45 : 1)
                 }
             }
             ForEach(custom) { c in
@@ -164,9 +166,13 @@ private struct BrowserProfilesRow: View {
     }
 
     private func summary(_ custom: Int) -> String {
-        let n = browser.profiles.count + custom
+        let detected = store.config.hideDetectedProfiles ? 0 : browser.profiles.count
+        let n = detected + custom
         let noun = browser.bundleID == Discovery.arcBundleID ? "space" : "profile"
-        if n == 0 { return browser.engine == .safari ? "Profiles not scriptable" : "No \(noun)s" }
+        if n == 0 {
+            if store.config.hideDetectedProfiles && !browser.profiles.isEmpty { return "Detected \(noun)s ignored" }
+            return browser.engine == .safari ? "Profiles not scriptable" : "No \(noun)s"
+        }
         return n == 1 ? "1 \(noun)" : "\(n) \(noun)s"
     }
 }
@@ -209,7 +215,7 @@ private struct CustomProfileSheet: View {
             Form {
                 TextField("Name", text: $profile.name, prompt: Text("Work"))
                 Picker("Launch with", selection: $profile.style) {
-                    ForEach(ProfileLaunchStyle.allCases, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(availableStyles, id: \.self) { Text($0.label).tag($0) }
                 }
                 TextField(valueLabel, text: $profile.value, prompt: Text(profile.style.placeholder))
                     .font(.body.monospaced())
@@ -236,6 +242,12 @@ private struct CustomProfileSheet: View {
         .frame(width: 460)
         .background(Color.brandInk)
         .tint(.brandPink)
+    }
+
+    private var availableStyles: [ProfileLaunchStyle] {
+        ProfileLaunchStyle.allCases.filter {
+            $0 != .arcSpace || profile.bundleID == Discovery.arcBundleID || profile.style == .arcSpace
+        }
     }
 
     private var valueLabel: String {

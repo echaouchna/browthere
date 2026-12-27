@@ -38,6 +38,13 @@ enum RuleMerger {
         guard let anchorIndex = rules.firstIndex(where: { $0.id == group.ids.first }) else { return rules }
         let members = Set(group.ids)
         var merged = rules[anchorIndex]
+        // Clear auto-generated single-site names (like those from ⌘-pick) so the merged
+        // rule shows "site + N more" instead of only the first site's domain.
+        let anchorName = merged.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let firstValue = merged.conditions.first?.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !anchorName.isEmpty, anchorName == firstValue {
+            merged.name = ""
+        }
         var seen = Set<String>()
         merged.conditions = group.ids
             .compactMap { id in rules.first { $0.id == id } }

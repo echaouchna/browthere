@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct AboutPane: View {
+    @Environment(ConfigStore.self) private var store
     @State private var memory = ResourceUsage.memoryMB()
 
     var body: some View {
@@ -25,7 +26,7 @@ struct AboutPane: View {
             .padding(.top, 10)
 
             Button("Reveal Config File") {
-                NSWorkspace.shared.activateFileViewerSelecting([ConfigStore.fileURL])
+                NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
             }
             .buttonStyle(.link)
             .foregroundStyle(Color.brandViolet)
@@ -34,8 +35,11 @@ struct AboutPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.brandInk)
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            memory = ResourceUsage.memoryMB()
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                memory = ResourceUsage.memoryMB()
+            }
         }
     }
 }

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/echaouchna/browthere/releases/latest"><b>Download for macOS</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="docs/index.html">Website</a>
+  <a href="https://echaouchna.github.io/browthere/">Website</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#build-from-source">Build from source</a>
 </p>

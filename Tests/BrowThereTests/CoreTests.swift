@@ -61,6 +61,7 @@ private func rule(_ conditions: [Condition], all: Bool = true) -> Rule {
 @Test func parsesFirefoxProfilesIni() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
     try """
     [Install1]
     Default=Profiles/a
@@ -79,6 +80,7 @@ private func rule(_ conditions: [Condition], all: Bool = true) -> Rule {
 @Test func parsesChromiumLocalState() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
     try """
     {"profile":{"profiles_order":["Profile 1","Default"],"info_cache":{
       "Default":{"name":"Personal","user_name":"me@x.com","profile_highlight_color":-16777216},
@@ -145,14 +147,18 @@ private func rule(_ conditions: [Condition], all: Bool = true) -> Rule {
 /// The debounced save runs off the main thread; it must not trip MainActor isolation checks.
 @MainActor @Test func savesConfigInBackground() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("browthere-\(UUID().uuidString).json")
-    setenv("BROWTHERE_CONFIG", file.path, 1)
-    #expect(ConfigStore.fileURL == file)
-    let store = ConfigStore()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = ConfigStore(fileURL: file)
     store.config.stripTracking.toggle()
-    try await Task.sleep(for: .seconds(1))
+    try await Task.sleep(for: .seconds(0.7))
     let saved = try JSONDecoder().decode(AppConfig.self, from: Data(contentsOf: file))
     #expect(saved.stripTracking == store.config.stripTracking)
-    try? FileManager.default.removeItem(at: file)
+
+    // flushSave writes pending debounced changes synchronously (used on app termination).
+    store.config.unwrapRedirects.toggle()
+    store.flushSave()
+    let flushed = try JSONDecoder().decode(AppConfig.self, from: Data(contentsOf: file))
+    #expect(flushed.unwrapRedirects == store.config.unwrapRedirects)
 }
 
 @Test func parsesArcSpaces() throws {
@@ -257,4 +263,129 @@ private func site(_ d: String, _ bundle: String = "net.imput.helium", profile: S
     #expect(RuleMerger.suggestions([site("x.com"), and]).isEmpty)
     // Adjacent, same target: fine.
     #expect(RuleMerger.suggestions([site("x.com"), site("y.com")]).count == 1)
+}
+
+@Test func mergeClearsAutoSiteNameButKeepsCustomName() {
+    var auto = site("atlassian.net"); auto.name = "atlassian.net"
+    let group1 = RuleMerger.suggestions([auto, site("gitlab.com")])[0]
+    let mergedAuto = RuleMerger.merge([auto, site("gitlab.com")], group1)
+    #expect(mergedAuto[0].name.isEmpty)
+
+    var custom = site("atlassian.net"); custom.name = "Work"
+    let group2 = RuleMerger.suggestions([custom, site("gitlab.com")])[0]
+    let mergedCustom = RuleMerger.merge([custom, site("gitlab.com")], group2)
+    #expect(mergedCustom[0].name == "Work")
+}
+
+@MainActor @Test func routerPrepareUnwrapsForMatchingEvenWhenUnwrapOff() {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("browthere-router-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = ConfigStore(fileURL: file)
+    store.config.unwrapRedirects = false
+    store.config.stripTracking = false
+    let router = Router(store: store, catalog: BrowserCatalog(store: store))
+    let wrapped = URL(string: "https://www.google.com/url?q=https://github.com/org/repo&sa=D")!
+    let (opened, matched) = router.prepare(wrapped)
+    #expect(opened == wrapped)
+    #expect(matched.absoluteString == "https://github.com/org/repo")
+}
+
+@MainActor @Test func pickerShortcutDigitsWorkOnQwertyAndAzerty() {
+    #expect(PickerController.shortcutDigit(characters: "1", keyCode: 18) == 1)
+    #expect(PickerController.shortcutDigit(characters: "9", keyCode: 25) == 9)
+    // AZERTY top-row unshifted characters (&, é, ", ç) fall back to ANSI keyCodes.
+    #expect(PickerController.shortcutDigit(characters: "&", keyCode: 18) == 1)
+    #expect(PickerController.shortcutDigit(characters: "é", keyCode: 19) == 2)
+    #expect(PickerController.shortcutDigit(characters: "ç", keyCode: 25) == 9)
+    #expect(PickerController.shortcutDigit(characters: "0", keyCode: 29) == nil)
+    #expect(PickerController.shortcutDigit(characters: "c", keyCode: 8) == nil)
+}
+
+@Test func stripTrackingPreservesPercentEncoding() {
+    let raw = URL(string: "https://example.com/auth?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb%3Fa%3D1%26b%3D2&token=a%2Bb&utm_source=email")!
+    let cleaned = URLCleaner.clean(raw, unwrap: false, strip: true)
+    #expect(cleaned.absoluteString == "https://example.com/auth?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb%3Fa%3D1%26b%3D2&token=a%2Bb")
+}
+
+@Test func unwrapsProofpointAndAvoidsSafeLinksFalsePositive() {
+    let v3 = URL(string: "https://urldefense.com/v3/__https://github.com/org/repo?utm_source=mail&id=7__;!!AbCdEf!")!
+    #expect(URLCleaner.clean(v3, unwrap: true, strip: true).absoluteString == "https://github.com/org/repo?id=7")
+
+    let v2 = URL(string: "https://urldefense.proofpoint.com/v2/url?u=https-3A__example.com_path-3Fid-3D42&d=DwMFaQ")!
+    #expect(URLCleaner.clean(v2, unwrap: true, strip: false).absoluteString == "https://example.com/path?id=42")
+
+    // Unrelated page mentioning "safelinks" in its path should not be unwrapped.
+    let blog = URL(string: "https://blog.example.com/posts/about-safelinks?url=https%3A%2F%2Fother.com")!
+    #expect(URLCleaner.clean(blog, unwrap: true, strip: false) == blog)
+}
+
+@Test func invalidRegexFailsClosedInMatchAllRule() {
+    let conds = [
+        Condition(field: .host, op: .isDomain, value: "github.com"),
+        Condition(field: .path, op: .regex, value: "([invalid"),
+    ]
+    // "All of" must fail closed rather than silently dropping the broken regex.
+    #expect(!RuleEngine.matches(rule(conds, all: true), ctx("https://github.com/repo")))
+    // "Any of" still matches the valid branch.
+    #expect(RuleEngine.matches(rule(conds, all: false), ctx("https://github.com/repo")))
+}
+
+@Test func domainNormalizationStripsPortAndQueryAndRejectsEmptyDomain() {
+    #expect(RuleEngine.parseSite("https://gitlab.com:8443/my-group/") == ("gitlab.com", "/my-group"))
+    #expect(RuleEngine.normalizeDomain("https://localhost:3000/app?x=1#top") == "localhost")
+
+    let local = rule([Condition(field: .host, op: .isDomain, value: "localhost:3000")])
+    #expect(RuleEngine.matches(local, ctx("http://localhost:3000/dashboard")))
+
+    let emptySite = rule([Condition(field: .host, op: .isDomain, value: "www.")])
+    #expect(!RuleEngine.matches(emptySite, LinkContext(url: URL(fileURLWithPath: "/tmp/index.html"), sourceApp: nil)))
+}
+
+@MainActor @Test func routerResolvesWrappedSubstackTrackingLinks() {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("browthere-substack-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = ConfigStore(fileURL: file)
+    let router = Router(store: store, catalog: BrowserCatalog(store: store))
+    let wrapped = URL(string: "https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fsubstack.com%2Fredirect%2F4c03d51c%3Fj%3Dabc&data=1")!
+    #expect(router.resolvableURL(for: wrapped)?.absoluteString == "https://substack.com/redirect/4c03d51c?j=abc")
+}
+
+@MainActor @Test func corruptConfigIsBackedUpInsteadOfSilentReset() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("browthere-corrupt-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("config.json")
+    try Data("{ not valid json".utf8).write(to: file)
+
+    let store = ConfigStore(fileURL: file)
+    #expect(!store.isFirstLaunch)
+    #expect(store.loadError != nil)
+    let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+    #expect(files.contains { $0.hasPrefix("config.backup-") && $0.hasSuffix(".json") })
+}
+
+@Test func customArgumentsProfileDoesNotAdvertisePrivateMode() {
+    let chrome = Browser(bundleID: "com.google.Chrome", name: "Chrome", appURL: URL(fileURLWithPath: "/x"), engine: .chromium, profiles: [])
+    let custom = BrowserProfile(id: "custom:1", name: "Custom", launch: .arguments("--flag {url}"), isCustom: true)
+    let pick = PickTarget(target: Target(bundleID: chrome.bundleID, profile: custom.id, privateWindow: true), browser: chrome, profile: custom)
+    #expect(!pick.supportsPrivate)
+    #expect(Launcher.arguments(for: URL(string: "https://example.com")!, in: pick) == ["--flag", "https://example.com"])
+
+    let ignored = PickTarget(target: Target(bundleID: chrome.bundleID), browser: chrome, profile: nil, hasMultipleProfiles: false)
+    #expect(ignored.subtitle == nil)
+}
+
+@Test func firefoxProfilesDeduplicatesNames() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try """
+    [Profile0]
+    Name=work
+    [Profile1]
+    Name=work
+    [Profile2]
+    Name=personal
+    """.write(to: dir.appendingPathComponent("profiles.ini"), atomically: true, encoding: .utf8)
+    #expect(Discovery.firefoxProfiles(dir).map(\.name) == ["work", "personal"])
 }

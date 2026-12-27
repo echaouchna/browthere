@@ -58,11 +58,18 @@ struct RuleEngine {
         return (domain, path.isEmpty ? nil : path)
     }
 
-    /// Accepts "github.com", "*.github.com", "https://github.com/foo".
+    /// Accepts "github.com", "*.github.com", "https://github.com:8443/foo?a=1".
     static func normalizeDomain(_ raw: String) -> String {
         var v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let r = v.range(of: "://") { v = String(v[r.upperBound...]) }
-        if let slash = v.firstIndex(of: "/") { v = String(v[..<slash]) }
+        if let cut = v.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { v = String(v[..<cut]) }
+        if let at = v.lastIndex(of: "@") { v = String(v[v.index(after: at)...]) }
+        // Strip :port (keeping IPv6 brackets intact).
+        if v.hasPrefix("[") {
+            if let close = v.firstIndex(of: "]") { v = String(v[...close]) }
+        } else if let colon = v.firstIndex(of: ":") {
+            v = String(v[..<colon])
+        }
         if v.hasPrefix("*.") { v.removeFirst(2) }
         if v.hasPrefix(".") { v.removeFirst() }
         return v
@@ -83,6 +90,7 @@ struct RuleEngine {
             // Domain incl. subdomains, plus an optional path matched by whole segments:
             // "gitlab.com/group" matches /group and /group/x, not /group-other.
             let (d, path) = parseSite(raw)
+            guard !d.isEmpty else { return { _ in false } }
             let dotted = "." + d
             return { ctx in
                 let h = ctx.host
@@ -93,6 +101,7 @@ struct RuleEngine {
             }
         case .equals:
             let target = c.field == .host ? normalizeDomain(raw) : v
+            if c.field == .host && target.isEmpty { return { _ in false } }
             return { get($0).lowercased() == target }
         case .contains: return { get($0).lowercased().contains(v) }
         case .startsWith: return { get($0).lowercased().hasPrefix(v) }
@@ -103,7 +112,8 @@ struct RuleEngine {
                 .replacingOccurrences(of: "\\?", with: ".") + "$"
             return regex(pattern, get)
         case .regex:
-            return regex(raw, get)
+            // Fail closed on invalid regex so an "all of" rule doesn't silently drop this condition.
+            return regex(raw, get) ?? { _ in false }
         }
     }
 

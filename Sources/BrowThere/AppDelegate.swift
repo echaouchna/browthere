@@ -25,8 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let primary {
             // Give a launch URL a moment to arrive, then bring up the running copy if none did.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                if !self.receivedURL { Self.forward(nil, to: primary) }
-                NSApp.terminate(nil)
+                if !self.receivedURL {
+                    Self.forward([], to: primary) { NSApp.terminate(nil) }
+                }
             }
             return
         }
@@ -50,11 +51,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        store.flushSave()
+    }
+
     @objc private func handleGetURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-              let url = URL(string: s) else { return }
         receivedURL = true
-        if let primary { Self.forward(url, to: primary); return }
+        guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
+              let url = URL(string: s) else {
+            if primary != nil { NSApp.terminate(nil) }
+            return
+        }
+        if let primary {
+            Self.forward([url], to: primary) { NSApp.terminate(nil) }
+            return
+        }
         let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
         let source = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
         router.route(url, sourceApp: source == Bundle.main.bundleIdentifier ? nil : source)
@@ -63,8 +74,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Local .html files when we're the default browser.
     func application(_ application: NSApplication, open urls: [URL]) {
         receivedURL = true
-        if let primary { urls.forEach { Self.forward($0, to: primary) }; return }
-        for url in urls { router.route(url, sourceApp: nil) }
+        if let primary {
+            Self.forward(urls, to: primary) { NSApp.terminate(nil) }
+            return
+        }
+        for (i, url) in urls.enumerated() {
+            router.route(url, sourceApp: nil, enqueuePicker: i > 0)
+        }
     }
 
     // MARK: Main menu
@@ -114,15 +130,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .min { ($0.launchDate ?? .distantFuture) < ($1.launchDate ?? .distantFuture) }
     }
 
-    /// Hands a link (or a plain "reopen", which shows Settings) to the running copy.
-    private static func forward(_ url: URL?, to app: NSRunningApplication) {
-        guard let appURL = app.bundleURL else { return }
+    /// Hands links (or a plain "reopen", which shows Settings) to the running copy.
+    private static func forward(_ urls: [URL], to app: NSRunningApplication, done: @escaping @MainActor () -> Void) {
+        guard let appURL = app.bundleURL else { done(); return }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = false
-        if let url {
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)
+        if urls.isEmpty {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in
+                Task { @MainActor in done() }
+            }
         } else {
-            NSWorkspace.shared.openApplication(at: appURL, configuration: config)
+            NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: config) { _, _ in
+                Task { @MainActor in done() }
+            }
         }
     }
 
@@ -158,13 +178,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let s = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: s), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else { NSSound.beep(); return }
-        router.showPicker(url)
+        router.pick(url)
     }
 
     @objc private func openSettings() { showSettings() }
 
     @objc private func toggleLogin(_ sender: NSMenuItem) {
-        if let err = LoginItem.set(!LoginItem.isEnabled) { NSLog("BrowThere: login item: \(err)") }
+        let currentlyOn = LoginItem.isEnabled || LoginItem.needsApproval
+        if let err = LoginItem.set(!currentlyOn) { NSLog("BrowThere: login item: \(err)") }
         if LoginItem.needsApproval { LoginItem.openSystemSettings() }
     }
 
@@ -184,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.item(withTag: 1)?.state = LoginItem.isEnabled ? .on : .off
+        let on = LoginItem.isEnabled || LoginItem.needsApproval
+        menu.item(withTag: 1)?.state = on ? .on : .off
     }
 }

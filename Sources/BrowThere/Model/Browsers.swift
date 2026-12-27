@@ -39,14 +39,22 @@ struct PickTarget: Hashable, Identifiable {
     var target: Target
     var browser: Browser
     var profile: BrowserProfile?
+    /// Overrides `browser.profiles.count >= 2` when effective profiles (detected + custom,
+    /// respecting `hideDetectedProfiles`) are known.
+    var hasMultipleProfiles: Bool? = nil
 
     var id: String { target.key }
     var title: String { browser.name }
+    /// Custom argument templates control their own CLI flags, so BrowThere doesn't append private flags.
+    var supportsPrivate: Bool {
+        if case .arguments = profile?.launch { return false }
+        return browser.engine.supportsPrivate
+    }
     /// A browser with several profiles but none chosen hands the link to the browser itself,
     /// which opens it in whichever window was used last, whatever its profile.
     var subtitle: String? {
         if let p = profile { return p.detail.map { "\(p.name) · \($0)" } ?? p.name }
-        return browser.profiles.count >= 2 ? "Last used window" : nil
+        return (hasMultipleProfiles ?? (browser.profiles.count >= 2)) ? "Last used window" : nil
     }
 }
 
@@ -68,6 +76,7 @@ final class BrowserCatalog {
             let found = Discovery.discover(excluding: own)
             await MainActor.run {
                 if found != self.browsers { self.browsers = found }
+                self.iconCache.removeAll()
                 self.refreshing = false
             }
         }
@@ -109,9 +118,9 @@ final class BrowserCatalog {
         for b in listedBrowsers {
             let ps = profiles(for: b)
             if ps.count >= 2 || ps.contains(where: \.isCustom) {
-                out += ps.map { PickTarget(target: Target(bundleID: b.bundleID, profile: $0.id), browser: b, profile: $0) }
+                out += ps.map { PickTarget(target: Target(bundleID: b.bundleID, profile: $0.id), browser: b, profile: $0, hasMultipleProfiles: true) }
             } else {
-                out.append(PickTarget(target: Target(bundleID: b.bundleID), browser: b, profile: nil))
+                out.append(PickTarget(target: Target(bundleID: b.bundleID), browser: b, profile: nil, hasMultipleProfiles: false))
             }
         }
         let order = store.config.targetOrder
@@ -128,16 +137,22 @@ final class BrowserCatalog {
         return allTargets.filter { !hidden.contains($0.id) }
     }
 
+    func isAppInstalled(_ bundleID: String) -> Bool {
+        browser(bundleID) != nil || NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+
     func resolve(_ t: Target) -> PickTarget? {
         if let b = browser(t.bundleID) {
-            let p = t.profile.flatMap { id in profiles(for: b).first { $0.id == id } }
+            let ps = profiles(for: b)
+            let p = t.profile.flatMap { id in ps.first { $0.id == id } }
             if t.profile != nil && p == nil { return nil }
-            return PickTarget(target: t, browser: b, profile: p)
+            let multi = ps.count >= 2 || ps.contains(where: \.isCustom)
+            return PickTarget(target: t, browser: b, profile: p, hasMultipleProfiles: multi)
         }
         // Not a browser (e.g. Zoom, Slack): any installed app can be a target.
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: t.bundleID) else { return nil }
         let b = Browser(bundleID: t.bundleID, name: Discovery.displayName(url), appURL: url, engine: .other, profiles: [])
-        return PickTarget(target: Target(bundleID: t.bundleID), browser: b, profile: nil)
+        return PickTarget(target: Target(bundleID: t.bundleID), browser: b, profile: nil, hasMultipleProfiles: false)
     }
 
     func icon(for bundleID: String, size: CGFloat = 32) -> NSImage {
@@ -145,7 +160,8 @@ final class BrowserCatalog {
         if let img = iconCache[key] { return img }
         let img: NSImage
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            img = NSWorkspace.shared.icon(forFile: url.path)
+            let raw = NSWorkspace.shared.icon(forFile: url.path)
+            img = (raw.copy() as? NSImage) ?? raw
         } else {
             img = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil) ?? NSImage()
         }
@@ -265,10 +281,26 @@ enum Discovery {
         if let dir = candidates.first(where: { fm.fileExists(atPath: $0.appendingPathComponent("Local State").path) }) {
             return (.chromium, chromiumProfiles(dir))
         }
-        let frameworks = (try? fm.contentsOfDirectory(atPath: appURL.appendingPathComponent("Contents/Frameworks").path)) ?? []
+        let fwDir = appURL.appendingPathComponent("Contents/Frameworks")
+        let frameworks = (try? fm.contentsOfDirectory(atPath: fwDir.path)) ?? []
         let isElectron = frameworks.contains("Electron Framework.framework")
-        if !isElectron && frameworks.contains(where: { $0.hasSuffix(" Framework.framework") }) { return (.chromium, []) }
+        if !isElectron && frameworks.contains(where: { name in
+            guard name.hasSuffix(" Framework.framework"), name != "Chromium Embedded Framework.framework" else { return false }
+            return isChromiumFramework(fwDir.appendingPathComponent(name))
+        }) { return (.chromium, []) }
         return (.other, [])
+    }
+
+    private static func isChromiumFramework(_ fw: URL) -> Bool {
+        let fm = FileManager.default
+        let markers = ["Resources/chrome_100_percent.pak", "Libraries/libvk_swiftshader.dylib"]
+        if markers.contains(where: { fm.fileExists(atPath: fw.appendingPathComponent($0).path) }) { return true }
+        let versions = fw.appendingPathComponent("Versions")
+        guard let entries = try? fm.contentsOfDirectory(atPath: versions.path) else { return false }
+        return entries.contains { v in
+            let dir = versions.appendingPathComponent(v)
+            return markers.contains { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        }
     }
 
     static func chromiumProfiles(_ dir: URL) -> [BrowserProfile] {
@@ -326,8 +358,9 @@ enum Discovery {
             }
         }
         if let c = current { sections.append(c) }
+        var seen = Set<String>()
         return sections.compactMap { s in
-            guard let name = s["Name"], !name.isEmpty else { return nil }
+            guard let name = s["Name"], !name.isEmpty, seen.insert(name).inserted else { return nil }
             return BrowserProfile(id: name, name: name, launch: .firefox(name: name))
         }
     }

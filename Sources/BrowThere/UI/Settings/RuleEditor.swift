@@ -48,7 +48,7 @@ struct RuleEditor: View {
 
                 Section("Then open in") {
                     TargetPicker(target: $rule.target, askLabel: "Show the picker")
-                    if let t = rule.target, catalog.resolve(t)?.browser.engine.supportsPrivate == true {
+                    if let t = rule.target, catalog.resolve(t)?.supportsPrivate == true {
                         PrivateWindowToggle(isOn: Binding(
                             get: { rule.target?.privateWindow ?? false },
                             set: { rule.target?.privateWindow = $0 }
@@ -80,7 +80,7 @@ struct RuleEditor: View {
                 Button(isNew ? "Add Rule" : "Save") { done(rule) }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.brand)
-                    .disabled(!rule.conditions.contains { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty })
+                    .disabled(!canSave)
             }
             .padding(20)
         }
@@ -90,16 +90,27 @@ struct RuleEditor: View {
         .toggleStyle(BrandSwitchStyle())
     }
 
+    private var canSave: Bool {
+        let filled = rule.conditions.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !filled.isEmpty else { return false }
+        return !filled.contains { $0.op == .regex && !RuleEngine.isValidRegex($0.value) }
+    }
+
     private var sampleMatches: Bool? {
         let raw = sample.trimmingCharacters(in: .whitespaces)
-        guard !raw.isEmpty, let url = URL(string: raw.contains("://") ? raw : "https://" + raw) else { return nil }
+        guard !raw.isEmpty, let parsed = URL(string: raw.contains("://") ? raw : "https://" + raw) else { return nil }
+        let url = URLCleaner.clean(parsed, unwrap: true, strip: false)
         // Source-app conditions can't be sampled; treat them as satisfied.
         var r = rule
         r.enabled = true
-        let hasSource = r.conditions.contains { $0.field == .sourceApp }
+        let hasSource = r.conditions.contains { $0.field == .sourceApp && !$0.value.isEmpty }
         if hasSource {
-            if r.matchAll { r.conditions.removeAll { $0.field == .sourceApp } }
-            if r.conditions.isEmpty { return true }
+            if r.matchAll {
+                r.conditions.removeAll { $0.field == .sourceApp }
+                if !r.conditions.contains(where: { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }) { return true }
+            } else if r.conditions.allSatisfy({ $0.field == .sourceApp || $0.value.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                return true
+            }
         }
         return RuleEngine.matches(r, LinkContext(url: url, sourceApp: nil))
     }
@@ -138,9 +149,9 @@ private struct ConditionRow: View {
             }
             .labelsHidden()
             .frame(width: 130, alignment: .leading)
-            .onChange(of: condition.field) { _, f in
-                if !f.operators.contains(condition.op) { condition.op = f.operators[0] }
-                if f == .sourceApp || condition.value.contains(".") == false { condition.value = "" }
+            .onChange(of: condition.field) { old, new in
+                if !new.operators.contains(condition.op) { condition.op = new.operators[0] }
+                if old == .sourceApp || new == .sourceApp { condition.value = "" }
             }
 
             if condition.field == .sourceApp {

@@ -208,7 +208,11 @@ private struct StatusSidebarRow: View {
             }
         }
         .padding(.vertical, 6)
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+        .onAppear { isDefault = DefaultBrowser.isDefault }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            isDefault = DefaultBrowser.isDefault
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DefaultBrowser.didChangeNotification)) { _ in
             isDefault = DefaultBrowser.isDefault
         }
     }
@@ -257,6 +261,8 @@ struct SettingRow<Control: View>: View {
 }
 
 enum DefaultBrowser {
+    static let didChangeNotification = Notification.Name("BrowThereDefaultBrowserDidChange")
+
     static var isDefault: Bool {
         guard let probe = URL(string: "https://example.com"),
               let app = NSWorkspace.shared.urlForApplication(toOpen: probe) else { return false }
@@ -265,9 +271,17 @@ enum DefaultBrowser {
 
     static func makeDefault() {
         let me = Bundle.main.bundleURL
-        NSWorkspace.shared.setDefaultApplication(at: me, toOpenURLsWithScheme: "http") { _ in
+        NSWorkspace.shared.setDefaultApplication(at: me, toOpenURLsWithScheme: "http") { err in
             DispatchQueue.main.async {
-                NSWorkspace.shared.setDefaultApplication(at: me, toOpenURLsWithScheme: "https") { _ in }
+                guard err == nil, !isDefault else {
+                    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+                    return
+                }
+                NSWorkspace.shared.setDefaultApplication(at: me, toOpenURLsWithScheme: "https") { _ in
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+                    }
+                }
             }
         }
     }

@@ -104,12 +104,16 @@ struct RulesPane: View {
 
     private var testDecision: TestDecision? {
         let raw = testURL.trimmingCharacters(in: .whitespaces)
-        guard !raw.isEmpty, var url = URL(string: raw.contains("://") ? raw : "https://" + raw), url.host != nil else { return nil }
-        url = URLCleaner.clean(url, unwrap: store.config.unwrapRedirects, strip: store.config.stripTracking, custom: store.config.customTrackingParams)
+        guard !raw.isEmpty, let parsed = URL(string: raw.contains("://") ? raw : "https://" + raw), parsed.host != nil else { return nil }
         _ = store.config // observe changes
-        switch routerBox.router.decide(LinkContext(url: url, sourceApp: testSource)) {
-        case .open(let t, let rule): return TestDecision(url: url, rule: rule, target: catalog.resolve(t), missing: catalog.resolve(t) == nil)
-        case .pick(let rule): return TestDecision(url: url, rule: rule, target: nil, missing: false)
+        let (opened, matched) = routerBox.router.prepare(parsed)
+        switch routerBox.router.decide(LinkContext(url: matched, sourceApp: testSource)) {
+        case .open(let t, let rule):
+            let resolved = catalog.resolve(t)
+            let missingProfile = resolved == nil && t.profile != nil && catalog.isAppInstalled(t.bundleID)
+            return TestDecision(url: opened, rule: rule, target: resolved, missingApp: resolved == nil && !missingProfile, missingProfile: missingProfile)
+        case .pick(let rule):
+            return TestDecision(url: opened, rule: rule, target: nil, missingApp: false, missingProfile: false)
         }
     }
 }
@@ -118,7 +122,8 @@ struct TestDecision {
     var url: URL
     var rule: Rule?
     var target: PickTarget?
-    var missing: Bool
+    var missingApp: Bool
+    var missingProfile: Bool
 }
 
 private struct DecisionView: View {
@@ -137,7 +142,9 @@ private struct DecisionView: View {
             Image(systemName: "arrow.right").foregroundStyle(.tertiary)
             if let t = decision.target {
                 TargetLabel(pick: t, size: 22)
-            } else if decision.missing {
+            } else if decision.missingProfile {
+                Label("Profile unavailable → picker", systemImage: "exclamationmark.triangle").foregroundStyle(Color.brandAmber)
+            } else if decision.missingApp {
                 Label("App not installed → picker", systemImage: "exclamationmark.triangle").foregroundStyle(Color.brandAmber)
             } else {
                 Label("Picker", systemImage: "rectangle.stack")
@@ -167,7 +174,9 @@ private struct MergeSuggestionRow: View {
             Group {
                 if let t = group.target, let pick = catalog.resolve(t) {
                     TargetLabel(pick: pick, size: 20)
-                } else if group.target == nil {
+                } else if let t = group.target {
+                    MissingTargetLabel(target: t)
+                } else {
                     Label("Picker", systemImage: "rectangle.stack").foregroundStyle(.secondary)
                 }
             }
@@ -216,8 +225,8 @@ private struct RuleRow: View {
             Group {
                 if let t = rule.target, let pick = catalog.resolve(t) {
                     TargetLabel(pick: pick, size: 20)
-                } else if rule.target != nil {
-                    Label("Missing app", systemImage: "exclamationmark.triangle").foregroundStyle(Color.brandAmber)
+                } else if let t = rule.target {
+                    MissingTargetLabel(target: t)
                 } else {
                     Label("Picker", systemImage: "rectangle.stack").foregroundStyle(.secondary)
                 }

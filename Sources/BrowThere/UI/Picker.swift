@@ -19,6 +19,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private var scroll: NSScrollView!
     private var emptyLabel: NSTextField!
     private var actionLabel: NSTextField!
+    private var privateHint: NSView!
     private var resignObserver: NSObjectProtocol?
 
     private static let width: CGFloat = 640
@@ -101,7 +102,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     private func searchBar() -> NSView {
-        let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
+        let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 17, weight: .medium)
         icon.contentTintColor = Theme.faint
         icon.setContentHuggingPriority(.required, for: .horizontal)
@@ -200,7 +201,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     private func footer() -> NSView {
-        let linkIcon = NSImageView(image: NSImage(systemSymbolName: "globe", accessibilityDescription: nil)!)
+        let linkIcon = NSImageView(image: NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage())
         linkIcon.contentTintColor = Theme.faint
         linkIcon.setContentHuggingPriority(.required, for: .horizontal)
         let link = label(url.absoluteString, size: 11.5, color: Theme.faint)
@@ -208,10 +209,13 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
         actionLabel = label("Open", size: 12, weight: .medium, color: Theme.text)
         actionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let privateGroup = NSStackView(views: [label("Private", size: 12, color: Theme.muted), KeyCap("⇧"), KeyCap("↩")])
+        privateGroup.spacing = 4
+        privateHint = privateGroup
         let hints = NSStackView(views: [
             actionLabel, KeyCap("↩"),
             divider(),
-            label("Private", size: 12, color: Theme.muted), KeyCap("⇧"), KeyCap("↩"),
+            privateGroup,
             divider(),
             label("Always here", size: 12, color: Theme.muted), KeyCap("⌘"), KeyCap("↩"),
         ])
@@ -322,7 +326,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         panel.setFrameOrigin(NSPoint(x: vis.midX - size.width / 2, y: max(vis.minY + 20, top - size.height)))
 
         panel.alphaValue = 0
-        NSApp.activate()
+        // Don't pull an open Settings window on top of the app the user clicked from.
+        let hasOtherVisibleWindow = NSApp.windows.contains { $0 !== panel && $0.isVisible }
+        if !hasOtherVisibleWindow { NSApp.activate() }
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(search)
         (search.currentEditor() as? NSTextView)?.insertionPointColor = Theme.pink
@@ -331,6 +338,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             ctx.duration = 0.1
             panel.animator().alphaValue = 1
         }
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.finish(nil) } }
@@ -352,7 +360,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private func finish(_ choice: PickTarget?, remember: Bool = false) {
         guard let done = completion else { return }
         completion = nil
-        if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o); resignObserver = nil }
         panel.delegate = nil
         panel.orderOut(nil)
         done(choice, remember)
@@ -385,25 +393,31 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             rows[i].shortcut = pos < 9 ? "⌘\(pos + 1)" : nil
         }
         emptyLabel.superview?.isHidden = !visible.isEmpty
+        list.layoutSubtreeIfNeeded()
         select(0)
     }
 
     // MARK: Interaction
 
     private func select(_ pos: Int) {
-        guard !visible.isEmpty else { actionLabel.stringValue = "Open"; return }
+        guard !visible.isEmpty else {
+            actionLabel.stringValue = "Open"
+            privateHint.alphaValue = 0.35
+            return
+        }
         selected = (pos + visible.count) % visible.count
         let current = visible[selected]
         for (i, r) in rows.enumerated() { r.isSelected = i == current }
         rows[current].scrollToVisible(rows[current].bounds.insetBy(dx: 0, dy: -8))
         let t = targets[current]
         actionLabel.stringValue = "Open in \(t.profile.map { "\(t.title) · \($0.name)" } ?? t.title)"
+        privateHint.alphaValue = t.supportsPrivate ? 1 : 0.35
     }
 
     private func choose(target i: Int, flags: NSEvent.ModifierFlags) {
         guard targets.indices.contains(i) else { return }
         var pick = targets[i]
-        if flags.contains(.shift) && pick.browser.engine.supportsPrivate { pick.target.privateWindow = true }
+        if flags.contains(.shift) && pick.supportsPrivate { pick.target.privateWindow = true }
         finish(pick, remember: flags.contains(.command))
     }
 
@@ -432,13 +446,21 @@ final class PickerController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return true
     }
 
+    /// ANSI top-row digit keyCodes so ⌘1–⌘9 work on layouts like AZERTY where digits require Shift.
+    private static let digitKeyCodes: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+
+    static func shortcutDigit(characters: String?, keyCode: UInt16) -> Int? {
+        if let s = characters, s.count == 1, let d = Int(s), (1...9).contains(d) { return d }
+        return digitKeyCodes[keyCode]
+    }
+
     /// ⌘1–9 picks directly, ⌘↩ remembers, ⌘C copies the link (when no text is selected).
     private func handleKeyEquivalent(_ e: NSEvent) -> Bool {
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command) else { return false }
         if e.keyCode == 36 || e.keyCode == 76 { chooseSelected(flags: flags); return true }
         let chars = e.charactersIgnoringModifiers?.lowercased() ?? ""
-        if let d = Int(chars), chars.count == 1, d >= 1 {
+        if let d = Self.shortcutDigit(characters: chars, keyCode: e.keyCode) {
             guard visible.indices.contains(d - 1) else { NSSound.beep(); return true }
             choose(target: visible[d - 1], flags: flags.subtracting(.command))
             return true
@@ -495,7 +517,7 @@ private final class Chip: NSView {
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = Theme.violet.withAlphaComponent(0.14).cgColor
-        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = Theme.violet
         icon.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
         let l = NSTextField(labelWithString: text)
@@ -561,7 +583,7 @@ final class PickerRow: NSView {
 
         var views: [NSView] = [title, subtitle]
         if pick.target.privateWindow {
-            let eye = NSImageView(image: NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Private")!)
+            let eye = NSImageView(image: NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Private") ?? NSImage())
             eye.contentTintColor = Theme.muted
             views.append(eye)
         }
